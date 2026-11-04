@@ -230,6 +230,10 @@ full upstream collections (SecLists, OneListForAll, fuzz4bounty).
   values (no `*`, `?`, `[`, or `]`). `outOfScope` rules are deny-first: a
   matching rule without `actions` blocks every action and cannot be overridden
   by a later broad `inScope` rule.
+- Malformed `outOfScope` entries deny the policy instead of silently ignoring an
+  exclusion. Each entry must be an object with a nonempty `pattern`, an optional
+  `type` of `host`, `url`, or `path`, and, when supplied, an `actions` array of
+  supported actions. Fix the policy before rerunning the guard.
 - `tools/scripts/evidence-vault.sh` manages per-finding vaults under
   `programs/<target>/vulns/poc/<finding_id>/`. `tools/scripts/build-report.sh`
   turns vault metadata and evidence files into `reports/<target>-<finding_id>.md`

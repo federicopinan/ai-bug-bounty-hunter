@@ -53,7 +53,30 @@ def load_config(target: str) -> dict[str, Any]:
         raise ValueError(f"scope.json invalid JSON: {exc.msg}") from exc
     if not isinstance(data, dict):
         raise ValueError("scope.json must be an object")
+    validate_exclusions(data)
     return data
+
+
+def validate_exclusions(config: dict[str, Any]) -> None:
+    """Never silently ignore malformed exclusions while allowing another rule."""
+    rules = config.get("outOfScope", [])
+    if not isinstance(rules, list):
+        raise ValueError("invalid outOfScope: must be an array")
+    for index, rule in enumerate(rules):
+        error = f"invalid outOfScope rule {index}"
+        if not isinstance(rule, dict):
+            raise ValueError(f"{error}: must be an object")
+        if rule.get("type", "host") not in ("host", "url", "path"):
+            raise ValueError(f"{error}: unsupported type")
+        pattern = rule.get("pattern")
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ValueError(f"{error}: pattern must be a nonempty string")
+        if "actions" in rule:
+            actions = rule["actions"]
+            if not isinstance(actions, list) or any(
+                not isinstance(item, str) or item not in ALLOWED_ACTIONS for item in actions
+            ):
+                raise ValueError(f"{error}: actions must be an array of supported actions")
 
 
 def normalize_url_host(raw_url: str | None, raw_host: str | None) -> tuple[str | None, str | None, str | None]:

@@ -57,6 +57,8 @@ def advisory(data):
             or set(counts) - {'subdomains', 'resolved', 'live'}
             or any(type(value) is not int or value < 0 for value in counts.values())):
         raise InvalidManifest('invalid counts')
+    if 'description' in data and not isinstance(data['description'], str):
+        raise InvalidManifest('invalid description')
     if not isinstance(rows, list):
         raise InvalidManifest('invalid ranked surface')
     order = {'P1': 0, 'P2': 1, 'KILL': 2}
@@ -77,9 +79,12 @@ def advisory(data):
         sanitized.append({key: ([redact_text(item) for item in value] if key == 'bug_classes'
                                 else redact_text(value) if isinstance(value, str) else value)
                           for key, value in row.items()})
-    return {'notice': 'Unverified advisory only; not authorization or findings. Redaction cannot guarantee all secrets are found.',
-            'target': redact_text(target), 'counts': counts,
-            'ranked_surface': sorted(sanitized, key=lambda row: order[row['priority']])}
+    result = {'notice': 'Unverified advisory only; not authorization or findings. Redaction cannot guarantee all secrets are found.',
+              'target': redact_text(target), 'counts': counts,
+              'ranked_surface': sorted(sanitized, key=lambda row: order[row['priority']])}
+    if 'description' in data:
+        result['counts_context'] = redact_text(data['description'])
+    return result
 
 
 def main():

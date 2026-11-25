@@ -42,6 +42,7 @@ class SurfaceManifestTests(unittest.TestCase):
         output = json.loads(result.stdout)
         self.assertEqual(output['target'], data['target'])
         self.assertEqual(output['counts'], data['counts'])
+        self.assertNotIn('counts_context', output)
         self.assertEqual(output['ranked_surface'], [data['ranked_surface'][i] for i in (1, 2, 3, 0)])
         self.assertIn('unverified', output['notice'].lower())
         self.assertNotIn('PRIVATE_SECRET_VALUE', result.stdout)
@@ -58,6 +59,26 @@ class SurfaceManifestTests(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stderr), (0, ''))
                 output = json.loads(result.stdout)
                 self.assertEqual(output['counts'], counts)
+
+    def test_description_is_redacted_counts_context(self):
+        data = manifest()
+        data['description'] = 'Partial endpoint hosts; token=hidden Bearer abc123'
+        result = self.invoke(json.dumps(data))
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        output = json.loads(result.stdout)
+        self.assertEqual(output['counts_context'], 'Partial endpoint hosts; token=[REDACTED] Bearer [REDACTED]')
+        self.assertEqual(output['counts'], data['counts'])
+        self.assertNotIn('hidden', result.stdout)
+        self.assertNotIn('abc123', result.stdout)
+
+    def test_non_string_description_is_rejected(self):
+        for value in (None, 1, True, [], {}):
+            with self.subTest(value=value):
+                data = manifest()
+                data['description'] = value
+                result = self.invoke(json.dumps(data))
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, '', 'Invalid or unreadable surface manifest.\n'))
 
     def test_invalid_counts_are_rejected(self):
         for counts in ({'subdomains': 1}, {'live': 1},

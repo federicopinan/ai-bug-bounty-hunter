@@ -53,7 +53,8 @@ def advisory(data):
     rows = data.get('ranked_surface')
     if not isinstance(target, str) or not target:
         raise InvalidManifest('invalid target')
-    if (not isinstance(counts, dict) or set(counts) != {'subdomains', 'resolved', 'live'}
+    if (not isinstance(counts, dict) or not {'subdomains', 'live'} <= set(counts)
+            or set(counts) - {'subdomains', 'resolved', 'live'}
             or any(type(value) is not int or value < 0 for value in counts.values())):
         raise InvalidManifest('invalid counts')
     if not isinstance(rows, list):

@@ -48,6 +48,30 @@ class SurfaceManifestTests(unittest.TestCase):
         self.assertNotIn('PRIVATE_TENANT_VALUE', result.stdout)
         self.assertEqual(result.stdout, self.invoke(json.dumps(data)).stdout)
 
+    def test_counts_allow_omitted_resolved_and_preserve_included_value(self):
+        for counts in ({'subdomains': 3, 'live': 2},
+                       {'subdomains': 3, 'resolved': 2, 'live': 2}):
+            with self.subTest(counts=counts):
+                data = manifest()
+                data['counts'] = counts
+                result = self.invoke(json.dumps(data))
+                self.assertEqual((result.returncode, result.stderr), (0, ''))
+                output = json.loads(result.stdout)
+                self.assertEqual(output['counts'], counts)
+
+    def test_invalid_counts_are_rejected(self):
+        for counts in ({'subdomains': 1}, {'live': 1},
+                       {'subdomains': -1, 'live': 1}, {'subdomains': 1, 'live': True},
+                       {'subdomains': 1, 'live': 1, 'resolved': -1},
+                       {'subdomains': 1, 'live': 1, 'resolved': None},
+                       {'subdomains': 1, 'live': 1, 'extra': 0}):
+            with self.subTest(counts=counts):
+                data = manifest()
+                data['counts'] = counts
+                result = self.invoke(json.dumps(data))
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, '', 'Invalid or unreadable surface manifest.\n'))
+
     def test_redacts_recognizable_credentials(self):
         data = manifest()
         data['ranked_surface'][0].update(

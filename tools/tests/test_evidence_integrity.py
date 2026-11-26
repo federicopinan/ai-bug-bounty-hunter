@@ -51,6 +51,21 @@ class EvidenceIntegrityTests(unittest.TestCase):
             for p in self.root.rglob("*") if p.is_file()
         }
 
+    def test_add_rejects_invalid_metadata_without_orphan(self):
+        self.initialize()
+        metadata = self.vault / 'metadata.json'
+        data = json.loads(metadata.read_text())
+        data['evidence'] = None
+        metadata.write_text(json.dumps(data))
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        before = self.snapshot()
+        result = self.command('evidence-vault.py', 'add', 'example.test', 'finding-1',
+                              '--file', str(source), '--kind', 'note')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(self.snapshot(), before)
+
     def test_existing_vault_initialization_is_rejected_without_mutation(self):
         self.initialize()
         self.add_evidence()

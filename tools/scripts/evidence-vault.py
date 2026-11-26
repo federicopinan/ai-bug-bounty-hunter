@@ -11,7 +11,7 @@ import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 SAFE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SEVERITIES = {"Info", "Informational", "Low", "Medium", "High", "Critical"}
@@ -23,7 +23,7 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     print(json.dumps({"ok": False, "error": message}, indent=2), file=sys.stderr)
     raise SystemExit(1)
 
@@ -145,6 +145,9 @@ def command_add(args: argparse.Namespace) -> None:
     if not root.is_dir():
         fail("evidence vault does not exist; run init first")
     metadata = read_metadata(target, finding_id)
+    evidence = metadata.setdefault("evidence", [])
+    if not isinstance(evidence, list):
+        fail("metadata evidence must be an array")
     dest_name = safe_dest_name(source, args.kind, root)
     dest = root / dest_name
     shutil.copy2(source, dest)
@@ -155,9 +158,6 @@ def command_add(args: argparse.Namespace) -> None:
         "description": args.description or "",
         "addedAt": iso_now(),
     }
-    evidence = metadata.setdefault("evidence", [])
-    if not isinstance(evidence, list):
-        fail("metadata evidence must be an array")
     evidence.append(item)
     metadata["updatedAt"] = iso_now()
     write_metadata(target, finding_id, metadata)

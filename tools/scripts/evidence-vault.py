@@ -13,6 +13,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 SAFE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SEVERITIES = {"Info", "Informational", "Low", "Medium", "High", "Critical"}
 KINDS = {"request", "response", "screenshot", "payload", "note", "other"}
@@ -137,6 +142,27 @@ def command_init(args: argparse.Namespace) -> None:
 
 
 def command_add(args: argparse.Namespace) -> None:
+    target = clean_name(args.target, "target")
+    finding_id = clean_name(args.finding_id, "finding_id")
+    if fcntl is None or not hasattr(os, 'O_DIRECTORY') or not hasattr(os, 'O_NOFOLLOW'):
+        fail("safe evidence locking is unavailable on this platform")
+    try:
+        descriptor = os.open(vault_dir(target, finding_id), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        fail("evidence vault does not exist; run init first")
+    except OSError:
+        fail("evidence vault is unsafe or unreadable")
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        except OSError:
+            fail("could not lock evidence vault")
+        command_add_locked(args)
+    finally:
+        os.close(descriptor)
+
+
+def command_add_locked(args: argparse.Namespace) -> None:
     target = clean_name(args.target, "target")
     finding_id = clean_name(args.finding_id, "finding_id")
     source = safe_source(args.file)

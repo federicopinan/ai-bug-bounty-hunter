@@ -97,6 +97,31 @@ class EvidenceIntegrityTests(unittest.TestCase):
         added = json.loads(result.stdout)['added']
         self.assertEqual(os.getxattr(self.vault / added['path'], 'user.test'), b'value')
 
+    def test_concurrent_adds_preserve_every_registration(self):
+        self.initialize()
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        command = [sys.executable, str(self.root / 'tools/scripts/evidence-vault.py'),
+                   'add', 'example.test', 'finding-1', '--file', str(source), '--kind', 'note']
+        (Path(self.scratch.name) / 'sitecustomize.py').write_text(
+            'import pathlib, time\n'
+            '_write = pathlib.Path.write_text\n'
+            'def delayed(self, *args, **kwargs):\n'
+            '    if self.name == "metadata.json": time.sleep(0.2)\n'
+            '    return _write(self, *args, **kwargs)\n'
+            'pathlib.Path.write_text = delayed\n')
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': self.scratch.name}
+        processes = [subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, env=env) for _ in range(12)]
+        results = [(process, *process.communicate(timeout=10)) for process in processes]
+        for process, out, err in results:
+            self.assertEqual((process.returncode, err), (0, ''), out)
+        records = json.loads((self.vault / 'metadata.json').read_text())['evidence']
+        self.assertEqual(len(records), 12)
+        self.assertEqual(len({entry['path'] for entry in records}), 12)
+        for entry in records:
+            self.assertEqual((self.vault / entry['path']).read_text(), 'synthetic evidence')
+
     def test_existing_vault_initialization_is_rejected_without_mutation(self):
         self.initialize()
         self.add_evidence()

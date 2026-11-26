@@ -32,15 +32,8 @@ def scope_negated(text):
     return False
 
 
-def main():
-    parser = argparse.ArgumentParser(description='Report offline, heuristic triage signals from a local Markdown file.')
-    parser.add_argument('finding', help='Local UTF-8 Markdown file')
-    args = parser.parse_args()
-    try:
-        text = Path(args.finding).read_text(encoding='utf-8').lower()
-    except (OSError, UnicodeError, ValueError) as exc:
-        print(f'Cannot read finding: {exc}', file=sys.stderr)
-        return 2
+def analyze(text):
+    text = text.lower()
     results = []
     for index, (question, signals) in enumerate(QUESTIONS, 1):
         matches = []
@@ -56,7 +49,19 @@ def main():
             item['scope_negated'] = scope_negated(text)
             item['detected'] = bool(matches) and not item['scope_negated']
         results.append(item)
-    print(json.dumps({'notice': 'Heuristics only: keyword matches are not proof of scope, eligibility, evidence, accepted impact, authorization, or a submission decision.', 'questions': results}, ensure_ascii=False, indent=2))
+    return {'notice': 'Heuristics only: keyword matches are not proof of scope, eligibility, evidence, accepted impact, authorization, or a submission decision.', 'questions': results}
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Report offline, heuristic triage signals from a local Markdown file.')
+    parser.add_argument('finding', help='Local UTF-8 Markdown file')
+    args = parser.parse_args()
+    try:
+        text = Path(args.finding).read_text(encoding='utf-8')
+    except (OSError, UnicodeError, ValueError) as exc:
+        print(f'Cannot read finding: {exc}', file=sys.stderr)
+        return 2
+    print(json.dumps(analyze(text), ensure_ascii=False, indent=2))
     return 0
 
 

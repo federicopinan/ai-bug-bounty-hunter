@@ -100,7 +100,7 @@ def safe_dest_name(source: Path, kind: str, root: Path) -> str:
     candidate = f"{kind}-{stem}{suffix}"
     dest = root / candidate
     count = 2
-    while dest.exists():
+    while os.path.lexists(dest):
         candidate = f"{kind}-{stem}-{count}{suffix}"
         dest = root / candidate
         count += 1
@@ -148,9 +148,29 @@ def command_add(args: argparse.Namespace) -> None:
     evidence = metadata.setdefault("evidence", [])
     if not isinstance(evidence, list):
         fail("metadata evidence must be an array")
-    dest_name = safe_dest_name(source, args.kind, root)
-    dest = root / dest_name
-    shutil.copy2(source, dest)
+    while True:
+        dest_name = safe_dest_name(source, args.kind, root)
+        dest = root / dest_name
+        try:
+            with source.open("rb") as src, os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as dst:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                if hasattr(os, "listxattr"):
+                    try:
+                        names = os.listxattr(src.fileno())
+                    except OSError:
+                        names = []
+                    for name in names:
+                        try:
+                            os.setxattr(dst.fileno(), name, os.getxattr(src.fileno(), name))
+                        except OSError:
+                            continue  # Match copy2's best-effort attribute handling.
+                source_stat = os.fstat(src.fileno())
+                os.fchmod(dst.fileno(), source_stat.st_mode & 0o7777)
+                os.utime(dst.fileno(), ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
+            break
+        except FileExistsError:
+            continue
     item = {
         "kind": args.kind,
         "path": dest_name,

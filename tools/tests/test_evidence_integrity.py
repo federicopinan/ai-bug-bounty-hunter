@@ -66,6 +66,37 @@ class EvidenceIntegrityTests(unittest.TestCase):
         self.assertEqual(result.stdout, '')
         self.assertEqual(self.snapshot(), before)
 
+    def test_add_does_not_follow_dangling_evidence_symlink(self):
+        self.initialize()
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        outside = Path(self.scratch.name) / 'outside.txt'
+        (self.vault / 'note-input.txt').symlink_to(outside)
+        result = self.command('evidence-vault.py', 'add', 'example.test', 'finding-1',
+                              '--file', str(source), '--kind', 'note')
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertFalse(outside.exists())
+        self.assertTrue((self.vault / 'note-input.txt').is_symlink())
+        added = json.loads(result.stdout)['added']
+        self.assertEqual(added['path'], 'note-input-2.txt')
+        self.assertEqual((self.vault / added['path']).read_text(), 'synthetic evidence')
+        metadata = json.loads((self.vault / 'metadata.json').read_text())
+        self.assertEqual(metadata['evidence'], [added])
+
+    def test_add_preserves_supported_extended_attributes(self):
+        self.initialize()
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        try:
+            os.setxattr(source, 'user.test', b'value')
+        except (AttributeError, OSError):
+            self.skipTest('extended attributes unavailable')
+        result = self.command('evidence-vault.py', 'add', 'example.test', 'finding-1',
+                              '--file', str(source), '--kind', 'note')
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        added = json.loads(result.stdout)['added']
+        self.assertEqual(os.getxattr(self.vault / added['path'], 'user.test'), b'value')
+
     def test_existing_vault_initialization_is_rejected_without_mutation(self):
         self.initialize()
         self.add_evidence()

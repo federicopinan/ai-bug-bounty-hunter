@@ -68,6 +68,46 @@ class ScopeImportProposalTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, json.dumps(expected, indent=2, sort_keys=True) + '\n', ''))
 
+    def test_nested_scope_preserves_program_metadata_and_exclusions(self):
+        inclusion = {'asset_identifier': 'app.example.com', 'asset_type': 'URL',
+                     'eligible_for_submission': True, 'note': 'original'}
+        exclusion = {'asset_identifier': 'blocked.example.com', 'asset_type': 'URL'}
+        metadata = {'handle': 'acme', 'policy': 'No automated scanning', 'restrictions': ['no testing on Fridays']}
+        for exclusions, classification in [([], 'eligible inclusion'), ([exclusion], 'manual review')]:
+            with self.subTest(exclusions=exclusions):
+                source = {**metadata, 'targets': {'in_scope': [inclusion], 'out_of_scope': exclusions,
+                                                  'restriction': 'no production tests'}}
+                result = self.invoke(json.dumps(source))
+                expected = {'notice': WARNING, 'metadata': {**metadata, 'targets': {'restriction': 'no production tests'}}, 'items': [
+                    {'classification': classification, 'source': 'in_scope', 'record': inclusion},
+                    *[{'classification': 'exclusion', 'source': 'out_of_scope', 'record': record}
+                      for record in exclusions],
+                ]}
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, json.dumps(expected, indent=2, sort_keys=True) + '\n', ''))
+
+    def test_legacy_scope_preserves_program_metadata(self):
+        source = {'in_scope': [], 'out_of_scope': [], 'handle': 'acme', 'policy': 'No scanning'}
+        result = self.invoke(json.dumps(source))
+        expected = {'notice': WARNING, 'items': [], 'metadata': {'handle': 'acme', 'policy': 'No scanning'}}
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, json.dumps(expected, indent=2, sort_keys=True) + '\n', ''))
+
+    def test_malformed_or_conflicting_nested_scope_is_rejected(self):
+        cases = [
+            ({'targets': []}, 'expected targets object with in_scope and out_of_scope arrays'),
+            ({'targets': {'in_scope': [], 'out_of_scope': {}}}, 'expected targets object with in_scope and out_of_scope arrays'),
+            ({'in_scope': [], 'out_of_scope': [], 'targets': {'in_scope': [], 'out_of_scope': []}},
+             'top-level and nested scope cannot be combined'),
+            ({'in_scope': [], 'targets': {'in_scope': [], 'out_of_scope': []}},
+             'top-level and nested scope cannot be combined'),
+            ({'targets': {'in_scope': [None], 'out_of_scope': []}}, 'in_scope[0]: expected an object'),
+        ]
+        for source, error in cases:
+            with self.subTest(source=source):
+                result = self.invoke(json.dumps(source))
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, '', f'error: {error}\n'))
+
     def test_malformed_input_is_rejected(self):
         cases = [('{', 'invalid JSON'), ('{"in_scope": [], "in_scope": [], "out_of_scope": []}', 'invalid JSON'),
                  ('[]', 'expected an object with in_scope and out_of_scope arrays'),

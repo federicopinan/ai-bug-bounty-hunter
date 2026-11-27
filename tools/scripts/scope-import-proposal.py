@@ -22,11 +22,26 @@ def supported(record):
 
 
 def proposal(data):
-    if not isinstance(data, dict) or any(not isinstance(data.get(k), list) for k in ('in_scope', 'out_of_scope')):
+    sides = ('in_scope', 'out_of_scope')
+    if not isinstance(data, dict):
         raise ValueError('expected an object with in_scope and out_of_scope arrays')
+    scope = data
+    if 'targets' in data:
+        if any(side in data for side in sides):
+            raise ValueError('top-level and nested scope cannot be combined')
+        scope = data['targets']
+        if not isinstance(scope, dict) or any(not isinstance(scope.get(k), list) for k in sides):
+            raise ValueError('expected targets object with in_scope and out_of_scope arrays')
+    elif any(not isinstance(data.get(k), list) for k in sides):
+        raise ValueError('expected an object with in_scope and out_of_scope arrays')
+    metadata = {key: value for key, value in data.items() if key not in (*sides, 'targets')}
+    if scope is not data:
+        target_metadata = {key: value for key, value in scope.items() if key not in sides}
+        if target_metadata:
+            metadata['targets'] = target_metadata
     items = []
-    for side in ('in_scope', 'out_of_scope'):
-        for index, record in enumerate(data[side]):
+    for side in sides:
+        for index, record in enumerate(scope[side]):
             prefix = f'{side}[{index}]'
             if not isinstance(record, dict):
                 raise ValueError(f'{prefix}: expected an object')
@@ -43,12 +58,15 @@ def proposal(data):
                 elif side == 'in_scope' and eligible is True:
                     classification = 'eligible inclusion'
             items.append({'classification': classification, 'source': side, 'record': record})
-    if data['out_of_scope'] or any(item['source'] == 'in_scope' and item['classification'] == 'manual review'
+    if scope['out_of_scope'] or any(item['source'] == 'in_scope' and item['classification'] == 'manual review'
                                    for item in items):
         for item in items:
             if item['classification'] == 'eligible inclusion':
                 item['classification'] = 'manual review'
-    return {'notice': NOTICE, 'items': items}
+    result = {'notice': NOTICE, 'items': items}
+    if metadata:
+        result['metadata'] = metadata
+    return result
 
 
 def unique_object(pairs):

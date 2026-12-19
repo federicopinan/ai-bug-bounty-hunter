@@ -155,6 +155,8 @@ def main() -> None:
     parser.add_argument("finding_id")
     parser.add_argument("--stdout", action="store_true")
     parser.add_argument("--strict", action="store_true", help="Fail if required metadata, reproduction/impact text, or evidence files are missing.")
+    parser.add_argument("--coverage-state", help="Append an unverified coverage summary from a local Claude-BugHunter state file.")
+    parser.add_argument("--triage-finding", help="Append offline heuristic signals from a local finding file.")
     args = parser.parse_args()
     try:
         target = clean_name(args.target, "target")
@@ -167,6 +169,33 @@ def main() -> None:
             if strict_errors:
                 raise ValueError("strict report validation failed: " + "; ".join(strict_errors))
         markdown = build_markdown(target, finding_id)
+        if args.coverage_state is not None:
+            import importlib
+            sys.dont_write_bytecode = True
+            coverage = importlib.import_module("coverage_preview")
+            try:
+                with open(args.coverage_state, encoding="utf-8") as source:
+                    state = json.load(source, object_pairs_hook=coverage.manifest.unique_object,
+                                      parse_constant=coverage.manifest.reject_constant)
+                summary = coverage.preview(state)
+            except (OSError, UnicodeError, ValueError, TypeError, RecursionError) as exc:
+                raise ValueError("Invalid or unreadable coverage state.") from exc
+            markdown += ("\n## Engagement coverage (unverified)\n\n"
+                         f"Blocked classified items: {summary['blocked']}\n\n"
+                         f"Unassessed classified items: {summary['unassessed']}\n\n"
+                         f"{summary['notice']}\n")
+        if args.triage_finding is not None:
+            import importlib
+            sys.dont_write_bytecode = True
+            triage = importlib.import_module("triage_signals")
+            try:
+                finding = Path(args.triage_finding).read_text(encoding="utf-8")
+            except (OSError, UnicodeError, ValueError) as exc:
+                raise ValueError("Invalid or unreadable triage finding.") from exc
+            analysis = triage.analyze(finding)
+            lines = [f"- {item['id']}: {'detected' if item['detected'] else 'not detected'}"
+                     for item in analysis['questions']]
+            markdown += "\n## Triage signals (heuristic)\n\n" + analysis['notice'] + "\n\n" + "\n".join(lines) + "\n"
         if args.stdout:
             print(markdown)
             return

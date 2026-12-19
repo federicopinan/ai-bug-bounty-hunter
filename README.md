@@ -182,6 +182,169 @@ Required smoke-check tools: `subfinder`, `amass`, `httpx`, `nuclei`, `ffuf`,
 
 ---
 
+## MCP Servers — HackerOne + Bugcrowd
+
+This workspace configures two read-only MCP servers so any AI harness
+(Pi, Claude Code, Cursor, Codex, Claude Desktop, Opencode, Antigravity, …)
+can query HackerOne and Bugcrowd platform data directly.
+
+| Server | Purpose | Auth |
+|---|---|---|
+| `hackerone` | Programs, reports, assets, bounties, triage summaries | OAuth (client-specific `client_id`) |
+| `bugcrowd` | Submissions, engagements, briefs (SSE stream) | Basic: API Key (user) + API Secret (pass) |
+
+Both are **read-only** — they never modify your platform accounts.
+
+### Config files in this workspace
+
+- `.mcp.json` — Pi / Claude Code / generic MCP clients
+- `.cursor/mcp.json` — Cursor (project-level)
+- `MCP_SETUP.md` — step-by-step setup per platform
+
+Never commit real API keys, client secrets, or OAuth tokens. Use environment
+variables from `config/mcp.env.example` (copy to `config/mcp.env`) or your
+harness's secrets store.
+
+---
+
+### Per-harness setup
+
+#### Pi / Claude Code (`.mcp.json`)
+
+The `.mcp.json` at the workspace root is picked up automatically by Pi and
+Claude Code when they run in this directory:
+
+```json
+{
+  "mcpServers": {
+    "hackerone": {
+      "command": "npx",
+      "args": ["-y", "@hackerone/mcp-server"],
+      "env": {
+        "HACKERONE_CLIENT_ID": "${HACKERONE_CLIENT_ID}",
+        "HACKERONE_CLIENT_SECRET": "${HACKERONE_CLIENT_SECRET}",
+        "HACKERONE_OAUTH_CALLBACK_PORT": "9384"
+      }
+    },
+    "bugcrowd": {
+      "url": "https://stream.bugcrowd.com/mcp",
+      "headers": {
+        "Authorization": "Basic ${BUGCRWD_API_CREDENTIALS}"
+      }
+    }
+  }
+}
+```
+
+Then export your secrets:
+
+```bash
+export HACKERONE_CLIENT_ID="tu_client_id_de_cli"
+export HACKERONE_CLIENT_SECRET="tu_client_secret"
+export BUGCRWD_API_CREDENTIALS="$(printf '%s:%s' 'API_KEY' 'API_SECRET' | base64)"
+```
+
+Inside a session: `/mcp` → confirm `hackerone` and `bugcrowd` are active.
+
+---
+
+#### Cursor (`.cursor/mcp.json`)
+
+Cursor reads `.cursor/mcp.json` from the project root. The file is already
+in this workspace with the same two servers. Add your secrets to Cursor's
+settings/env, then open `/mcp` in Cursor to verify both servers appear.
+
+---
+
+#### Codex (`~/.codex/config.toml`)
+
+Codex uses TOML. Add to `~/.codex/config.toml` (create if missing):
+
+```toml
+mcp_oauth_callback_port = 9384
+
+[mcp.servers.hackerone]
+command = "npx"
+args = ["-y", "@hackerone/mcp-server"]
+env = { HACKERONE_CLIENT_ID = "tu_client_id_codex", HACKERONE_CLIENT_SECRET = "tu_secret" }
+
+[mcp.servers.bugcrowd]
+url = "https://stream.bugcrowd.com/mcp"
+headers = { Authorization = "Basic TU_CREDENTIAL_BASE64" }
+```
+
+The `mcp_oauth_callback_port` must be **above every `[section]` header**.
+Codex has its own OAuth `client_id` — do not reuse the Desktop/Web one.
+
+Verify inside a Codex session: `/mcp` → `hackerone` and `bugcrowd` listed.
+
+---
+
+#### Claude Desktop
+
+Config location depends on OS:
+
+- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- Windows: `%APPDATA%/Claude/claude_desktop_config.json`
+- Linux: `~/.config/Claude/claude_desktop_config.json`
+
+Add the servers (same JSON shape as `.mcp.json`), using the Desktop/Web
+`client_id` (`kvb8pI7eB_bqFRGCFdgfSZZ6S2rb8ZYn6YpOwlm9x2Y`) for HackerOne
+OAuth, then restart Claude Desktop.
+
+---
+
+#### Opencode / Antigravity / others
+
+Most harnesses accept an `.mcp.json` (or `mcp.json`) at project root or in
+their config dir, using the same JSON shape shown above. Copy `.mcp.json` to
+the location your harness expects and set the env vars.
+
+---
+
+### Platform setup before connecting
+
+#### HackerOne
+1. Obtain the OAuth `client_id` that matches your harness:
+   - **CLI / Codex / Pi**: your org's CLI client_id from HackerOne settings
+   - **Desktop / Web**: `kvb8pI7eB_bqFRGCFdgfSZZ6S2rb8ZYn6YpOwlm9x2Y`
+   - These are **not interchangeable** — wrong id = OAuth redirect fails.
+2. Export `HACKERONE_CLIENT_ID` and `HACKERONE_CLIENT_SECRET`.
+3. Complete the OAuth browser flow when prompted.
+4. Tools available: `get_current_user`, `list_programs`, `list_assets`,
+   `get_asset`, `search_reports`, `get_report`, `report_summary`, and more.
+
+#### Bugcrowd AI Connect
+1. Log in to https://tracker.bugcrowd.com
+2. Open your Security Program → Program Settings → Integrations → **AI Connect** → Enable
+3. Profile Icon → API Credentials → Create New Credentials → name it
+   `AI Connect - Hunter Workspace`
+4. Copy **API Key** and **API Secret** immediately (shown once only).
+5. Export `BUGCRWD_API_CREDENTIALS` as base64(`API_KEY:API_SECRET`).
+6. Server URL: `https://stream.bugcrowd.com/mcp`
+
+Resources: submissions, engagements, briefs — governed by your existing
+Bugcrowd permissions (least privilege).
+
+---
+
+### Verification
+
+From any harness session in this workspace:
+
+```bash
+/mcp
+```
+
+Expected: `hackerone` and `bugcrowd` both listed as active servers. Then:
+
+```
+"Lista mis programas de HackerOne"      → list_programs
+"Muestra las submissions nuevas"         → Bugcrowd submissions query
+```
+
+---
+
 ## Payloads
 
 Curated payload library at `payloads/`, organized by vulnerability class.
@@ -230,6 +393,10 @@ full upstream collections (SecLists, OneListForAll, fuzz4bounty).
   values (no `*`, `?`, `[`, or `]`). `outOfScope` rules are deny-first: a
   matching rule without `actions` blocks every action and cannot be overridden
   by a later broad `inScope` rule.
+- Malformed `outOfScope` entries deny the policy instead of silently ignoring an
+  exclusion. Each entry must be an object with a nonempty `pattern`, an optional
+  `type` of `host`, `url`, or `path`, and, when supplied, an `actions` array of
+  supported actions. Fix the policy before rerunning the guard.
 - `tools/scripts/evidence-vault.sh` manages per-finding vaults under
   `programs/<target>/vulns/poc/<finding_id>/`. `tools/scripts/build-report.sh`
   turns vault metadata and evidence files into `reports/<target>-<finding_id>.md`
@@ -238,6 +405,13 @@ full upstream collections (SecLists, OneListForAll, fuzz4bounty).
   are missing. Evidence copies are capped at 10MB by default; override with
   `EVIDENCE_VAULT_MAX_BYTES=<bytes>` when a program explicitly requires a
   different local limit.
+- `tools/scripts/evidence-vault.sh import-exchange <target> <finding_id> --file exchange.json`
+  stores a captured HTTP exchange as redacted evidence. It never sends the
+  request; the stored copy is altered, so treat it as a redacted summary rather
+  than raw proof. Recognizable credentials (query parameters, JSON fields such
+  as `"password"`, cookie and token headers) are replaced with `[REDACTED]`.
+  Detection is best effort and incomplete: unknown secret formats, sensitive
+  paths, and hostnames can remain, so review the artifact before sharing it.
 
 Evidence safety: `evidence-vault.sh init` only creates a new vault. Repeating it
 for an existing finding fails without resetting metadata or evidence; use `add`

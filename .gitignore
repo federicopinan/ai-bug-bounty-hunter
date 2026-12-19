@@ -51,5 +51,8 @@ programs/*/vulns/poc/screenshots/
 # ──────────────────────────────────────────────────────────────
 # Sensitive (in case of accidental local-only data)
 # ──────────────────────────────────────────────────────────────
+.env
+.env.local
+*.env
 # Uncomment if you keep scope files with private bounty tokens / non-public scope
 # config/*-scope-private.md

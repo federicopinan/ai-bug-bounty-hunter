@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "hackerone": {
+      "command": "npx",
+      "args": ["-y", "@hackerone/mcp-server"],
+      "env": {
+        "HACKERONE_CLIENT_ID": "${HACKERONE_CLIENT_ID}",
+        "HACKERONE_CLIENT_SECRET": "${HACKERONE_CLIENT_SECRET}",
+        "HACKERONE_OAUTH_CALLBACK_PORT": "9384"
+      },
+      "description": "HackerOne MCP — read-only programs, reports, assets, bounties. OAuth-authenticated."
+    },
+    "bugcrowd": {
+      "url": "https://stream.bugcrowd.com/mcp",
+      "headers": {
+        "Authorization": "Basic ${BUGCRWD_API_CREDENTIALS}"
+      },
+      "description": "Bugcrowd AI Connect MCP — SSE stream for submissions, engagements, briefs."
+    }
+  }
+}

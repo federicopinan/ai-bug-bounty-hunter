@@ -97,6 +97,86 @@ class EvidenceIntegrityTests(unittest.TestCase):
         added = json.loads(result.stdout)['added']
         self.assertEqual(os.getxattr(self.vault / added['path'], 'user.test'), b'value')
 
+    def test_list_rejects_symlinked_metadata_and_parent(self):
+        self.initialize()
+        metadata = self.vault / 'metadata.json'
+        outside = Path(self.scratch.name) / 'external.json'
+        outside.write_bytes(metadata.read_bytes())
+        metadata.unlink()
+        metadata.symlink_to(outside)
+        result = self.command('evidence-vault.py', 'list', 'example.test', 'finding-1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertNotIn('external', result.stderr.lower())
+        metadata.unlink()
+        metadata.write_bytes(outside.read_bytes())
+        outside_tree = Path(self.scratch.name) / 'outside-tree'
+        outside_tree.mkdir()
+        shutil.rmtree(self.root / 'programs')
+        (self.root / 'programs').symlink_to(outside_tree, target_is_directory=True)
+        result = self.command('evidence-vault.py', 'list', 'example.test', 'finding-1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+
+    def test_failed_init_leaves_no_orphan_directories(self):
+        (Path(self.scratch.name) / 'sitecustomize.py').write_text(
+            'import os\n'
+            '_open = os.open\n'
+            'def fail_metadata(name, *args, **kwargs):\n'
+            '    if name == "metadata.json": raise OSError("simulated failure")\n'
+            '    return _open(name, *args, **kwargs)\n'
+            'os.open = fail_metadata\n')
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': self.scratch.name}
+        command = [sys.executable, str(self.root / 'tools/scripts/evidence-vault.py'),
+                   'init', 'orphan.test', 'finding-9', '--title', 'T', '--severity', 'Low',
+                   '--type', 'X', '--endpoint', '/e']
+        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        programs = self.root / 'programs'
+        self.assertFalse((programs / 'orphan.test').exists())
+
+    def test_failed_init_after_metadata_leaves_no_partial_vault(self):
+        (Path(self.scratch.name) / 'sitecustomize.py').write_text(
+            'import os\n'
+            '_open = os.open\n'
+            'def fail_reproduction(name, *args, **kwargs):\n'
+            '    if name == "reproduction.md": raise OSError("simulated failure")\n'
+            '    return _open(name, *args, **kwargs)\n'
+            'os.open = fail_reproduction\n')
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': self.scratch.name}
+        command = [sys.executable, str(self.root / 'tools/scripts/evidence-vault.py'),
+                   'init', 'partial.test', 'finding-3', '--title', 'T', '--severity', 'Low',
+                   '--type', 'X', '--endpoint', '/e']
+        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertFalse((self.root / 'programs/partial.test').exists())
+        clean_env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
+        retry = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=clean_env)
+        self.assertEqual((retry.returncode, retry.stderr), (0, ''))
+
+    def test_init_failure_inside_vault_creation_leaves_no_orphan_tree(self):
+        (Path(self.scratch.name) / 'sitecustomize.py').write_text(
+            'import os\n'
+            '_mkdir = os.mkdir\n'
+            'def fail_vulns(name, *args, **kwargs):\n'
+            '    if name == "vulns": raise OSError("simulated failure")\n'
+            '    return _mkdir(name, *args, **kwargs)\n'
+            'os.mkdir = fail_vulns\n')
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': self.scratch.name}
+        command = [sys.executable, str(self.root / 'tools/scripts/evidence-vault.py'),
+                   'init', 'half.test', 'finding-4', '--title', 'T', '--severity', 'Low',
+                   '--type', 'X', '--endpoint', '/e']
+        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertFalse((self.root / 'programs/half.test').exists())
+        self.assertFalse((self.root / 'programs').exists())
+        clean_env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
+        retry = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=clean_env)
+        self.assertEqual((retry.returncode, retry.stderr), (0, ''))
+
     def test_concurrent_adds_preserve_every_registration(self):
         self.initialize()
         source = Path(self.scratch.name) / 'input.txt'
@@ -121,6 +201,123 @@ class EvidenceIntegrityTests(unittest.TestCase):
         self.assertEqual(len({entry['path'] for entry in records}), 12)
         for entry in records:
             self.assertEqual((self.vault / entry['path']).read_text(), 'synthetic evidence')
+
+    def test_add_rejects_symlinked_vault_parent_and_preserves_external_data(self):
+        outside = Path(self.scratch.name) / 'outside'
+        external = outside / 'example.test/vulns/poc/finding-1'
+        external.mkdir(parents=True)
+        metadata = external / 'metadata.json'
+        metadata.write_text('{"evidence": []}')
+        (self.root / 'programs').symlink_to(outside, target_is_directory=True)
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        before = metadata.read_bytes()
+        result = self.command('evidence-vault.py', 'add', 'example.test', 'finding-1',
+                              '--file', str(source), '--kind', 'note')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(metadata.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in external.iterdir()), ['metadata.json'])
+
+    def test_add_rejects_symlinked_metadata_without_external_write(self):
+        self.initialize()
+        metadata = self.vault / 'metadata.json'
+        outside = Path(self.scratch.name) / 'external.json'
+        outside.write_bytes(metadata.read_bytes())
+        metadata.unlink()
+        metadata.symlink_to(outside)
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        before = outside.read_bytes()
+        result = self.command('evidence-vault.py', 'add', 'example.test', 'finding-1',
+                              '--file', str(source), '--kind', 'note')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(outside.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.vault.iterdir()), ['impact.md', 'metadata.json', 'reproduction.md'])
+
+    def test_add_metadata_publish_failure_preserves_vault(self):
+        self.initialize()
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        (Path(self.scratch.name) / 'sitecustomize.py').write_text(
+            'import os\n'
+            'def fail_replace(*args, **kwargs): raise OSError("simulated failure")\n'
+            'os.replace = fail_replace\n')
+        before = self.snapshot()
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': self.scratch.name}
+        command = [sys.executable, str(self.root / 'tools/scripts/evidence-vault.py'),
+                   'add', 'example.test', 'finding-1', '--file', str(source), '--kind', 'note']
+        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=env, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_add_copy_failure_preserves_vault(self):
+        self.initialize()
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        (Path(self.scratch.name) / 'sitecustomize.py').write_text(
+            'import os\n'
+            'def fail_chmod(*args, **kwargs): raise OSError("simulated failure")\n'
+            'os.fchmod = fail_chmod\n')
+        before = self.snapshot()
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': self.scratch.name}
+        command = [sys.executable, str(self.root / 'tools/scripts/evidence-vault.py'),
+                   'add', 'example.test', 'finding-1', '--file', str(source), '--kind', 'note']
+        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=env, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_add_enforces_limit_during_copy(self):
+        self.initialize()
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        (Path(self.scratch.name) / 'sitecustomize.py').write_text(
+            'import os, pathlib\n'
+            '_stat = pathlib.Path.stat\n'
+            'def small_stat(self, *args, **kwargs):\n'
+            '    result = _stat(self, *args, **kwargs)\n'
+            '    if self.name == "input.txt":\n'
+            '        values = list(result); values[6] = 1\n'
+            '        return os.stat_result(values)\n'
+            '    return result\n'
+            'pathlib.Path.stat = small_stat\n')
+        before = self.snapshot()
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': self.scratch.name,
+               'EVIDENCE_VAULT_MAX_BYTES': '2'}
+        command = [sys.executable, str(self.root / 'tools/scripts/evidence-vault.py'),
+                   'add', 'example.test', 'finding-1', '--file', str(source), '--kind', 'note']
+        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, env=env, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(json.loads(result.stderr)['error'], 'could not safely copy evidence')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_add_rejects_fifo_metadata(self):
+        self.initialize()
+        metadata = self.vault / 'metadata.json'
+        metadata.unlink()
+        os.mkfifo(metadata)
+        source = Path(self.scratch.name) / 'input.txt'
+        source.write_text('synthetic evidence')
+        result = self.command('evidence-vault.py', 'add', 'example.test', 'finding-1',
+                              '--file', str(source), '--kind', 'note')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(sorted(p.name for p in self.vault.iterdir()), ['impact.md', 'metadata.json', 'reproduction.md'])
+
+    def test_init_rejects_symlinked_programs_parent(self):
+        outside = Path(self.scratch.name) / 'outside'
+        outside.mkdir()
+        (self.root / 'programs').symlink_to(outside, target_is_directory=True)
+        result = self.command('evidence-vault.py', 'init', 'example.test', 'finding-1',
+                              '--title', 'Controlled IDOR', '--severity', 'High',
+                              '--type', 'IDOR', '--endpoint', '/invoices/1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_existing_vault_initialization_is_rejected_without_mutation(self):
         self.initialize()

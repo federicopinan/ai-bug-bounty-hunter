@@ -21,6 +21,8 @@ _HEX_PAIR_RE = re.compile(r"^[0-9A-Fa-f]{2}$")
 _ENCODED_STAR_RE = re.compile(r"%2a", re.IGNORECASE)
 _SEMICOLON_SLASH_CONTINUATION_RE = re.compile(r";(?=/)")
 _ENCODED_PATH_PARAM_RE = re.compile(r"^(?:%2[fF]|%5[cC]|/)")
+_ENCODED_SEMICOLON_RE = re.compile(r"%3[bB]")
+_DOTDOT_PARAM_RE = re.compile(r"\.\.|%2e%2e", re.IGNORECASE)
 _GLOB_METACHARACTERS = frozenset("*?[]")
 _PATH_GLOB_STAR = "*"
 _C0_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -173,16 +175,40 @@ def _ascii_fold_case(text: str) -> str:
 
 
 def _segment_predecode_semicolon(segment: str) -> str:
-    if ";" not in segment:
+    normalized = _ENCODED_SEMICOLON_RE.sub(";", segment)
+    if ";" not in normalized:
         return segment
-    base, param = segment.split(";", 1)
+    base, param = normalized.split(";", 1)
     if _ENCODED_PATH_PARAM_RE.match(param):
+        if _DOTDOT_PARAM_RE.search(param):
+            base_len = normalized.index(";")
+            return segment[:base_len] if base_len else base
         return segment
-    return base
+    base_len = normalized.index(";")
+    return segment[:base_len] if base_len else base
+
+
+def _rejoin_percent_encoded_slash_dotdot_splits(parts: list[str]) -> list[str]:
+    """urlparse leaves literal `/../` in the path when `%2f` has not been decoded yet."""
+    if not parts:
+        return parts
+    merged: list[str] = []
+    index = 0
+    if parts[0] == "":
+        merged.append("")
+        index = 1
+    while index < len(parts):
+        segment = parts[index]
+        while index + 1 < len(parts) and re.search(r"%2[fF]\.\.$", segment) is not None:
+            segment = f"{segment}/{parts[index + 1]}"
+            index += 1
+        merged.append(segment)
+        index += 1
+    return merged
 
 
 def _strip_encoded_semicolon_params(path: str) -> str:
-    parts = path.split("/")
+    parts = _rejoin_percent_encoded_slash_dotdot_splits(path.split("/"))
     rebuilt: list[str] = []
     for index, segment in enumerate(parts):
         if index == 0 and segment == "":

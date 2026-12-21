@@ -128,6 +128,8 @@ class CanonicalizerUnitTests(unittest.TestCase):
         self.assertEqual(self.mod.canonicalize_url_path("/admin;foo%2fbar"), "/admin")
         self.assertEqual(self.mod.canonicalize_url_path("/public/a/;/.."), "/public")
         self.assertEqual(self.mod.canonicalize_url_path("/..;%2fadmin"), "/admin")
+        self.assertEqual(self.mod.canonicalize_url_path("/admin;%2f../secret"), "/admin")
+        self.assertEqual(self.mod.canonicalize_url_path("/admin%3b%2f../public"), "/admin")
 
     def test_canonicalize_path_pattern_preserves_glob_with_dotdot(self):
         self.assertEqual(
@@ -401,6 +403,8 @@ class ScopePathNormalizationCliTests(unittest.TestCase):
             "https://api.example.test/;/admin",
             "https://api.example.test/x/..%3b/admin",
             "https://api.example.test/admin/;foo",
+            "https://api.example.test/admin;%2f../secret",
+            "https://api.example.test/admin%3b%2f../public",
             # urlparse drops trailing ;params from .path; urlsplit + canonicalizer must deny these.
             "https://api.example.test/%2e%2e;%2fadmin",
             "https://api.example.test/foo/%2e%2e;%2fadmin",

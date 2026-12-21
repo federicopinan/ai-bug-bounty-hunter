@@ -18,6 +18,9 @@ TARGET_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 ALLOWED_ACTIONS = {"recon", "scan", "fuzz", "exploit", "validate", "report"}
 MAX_PERCENT_DECODE_ROUNDS = 5
 _HEX_PAIR_RE = re.compile(r"^[0-9A-Fa-f]{2}$")
+_ENCODED_STAR_RE = re.compile(r"%2a", re.IGNORECASE)
+_SEMICOLON_SLASH_CONTINUATION_RE = re.compile(r";(?=/)")
+_ENCODED_PATH_PARAM_RE = re.compile(r"^(?:%2[fF]|%5[cC]|/)")
 _GLOB_METACHARACTERS = frozenset("*?[]")
 _PATH_GLOB_STAR = "*"
 _C0_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -169,6 +172,30 @@ def _ascii_fold_case(text: str) -> str:
     return text.translate(_ASCII_CASE_FOLD)
 
 
+def _segment_predecode_semicolon(segment: str) -> str:
+    if ";" not in segment:
+        return segment
+    base, param = segment.split(";", 1)
+    if _ENCODED_PATH_PARAM_RE.match(param):
+        return segment
+    return base
+
+
+def _strip_encoded_semicolon_params(path: str) -> str:
+    parts = path.split("/")
+    rebuilt: list[str] = []
+    for index, segment in enumerate(parts):
+        if index == 0 and segment == "":
+            rebuilt.append("")
+            continue
+        rebuilt.append(_segment_predecode_semicolon(segment))
+    if not rebuilt or rebuilt == [""]:
+        return "/"
+    if rebuilt[0] == "":
+        return "/" + "/".join(rebuilt[1:]) if len(rebuilt) > 1 else "/"
+    return "/" + "/".join(rebuilt)
+
+
 def _strip_semicolon_params(path: str) -> str:
     """Remove ;matrix parameters from every segment (after decode and slash collapse)."""
     if not path or path == "/":
@@ -182,7 +209,7 @@ def _strip_semicolon_params(path: str) -> str:
             continue
         base = segment.split(";", 1)[0]
         if base == "" and ";" in segment:
-            if cleaned and cleaned[-1] != "":
+            if index == len(parts) - 1 and cleaned and cleaned[-1] != "":
                 preserve_trailing_slash = True
             continue
         if base:
@@ -208,6 +235,34 @@ def _collapse_slashes(path: str) -> str:
     return collapsed
 
 
+def _resolve_dot_segments_for_pattern(path: str, *, preserve_trailing_slash: bool) -> str:
+    trailing_slash = preserve_trailing_slash and path.endswith("/") and path not in {"/", ""}
+    collapsed = _collapse_slashes(path)
+    if not collapsed.startswith("/"):
+        collapsed = "/" + collapsed
+    parts = collapsed.split("/")
+    stack: list[str] = []
+    for index, segment in enumerate(parts):
+        if index == 0 and segment == "":
+            continue
+        if segment == ".":
+            continue
+        if segment == "..":
+            if stack and "*" not in stack[-1]:
+                stack.pop()
+            else:
+                stack.append("..")
+            continue
+        stack.append(segment)
+    if not stack:
+        normalized = "/"
+    else:
+        normalized = "/" + "/".join(stack)
+    if trailing_slash and not normalized.endswith("/"):
+        normalized += "/"
+    return normalized
+
+
 def _resolve_dot_segments(path: str, *, preserve_trailing_slash: bool) -> str:
     trailing_slash = preserve_trailing_slash and path.endswith("/") and path not in {"/", ""}
     collapsed = _collapse_slashes(path)
@@ -224,11 +279,27 @@ def _resolve_dot_segments(path: str, *, preserve_trailing_slash: bool) -> str:
     return normalized
 
 
-def _prepare_path_segments(path: str, *, preserve_trailing_slash: bool) -> str:
+def _merge_semicolon_path_suffixes(path: str) -> str:
+    """Treat `;` followed by `/` (after decode) as a path continuation, not matrix data."""
+    return _SEMICOLON_SLASH_CONTINUATION_RE.sub("", path)
+
+
+def _prepare_path_segments(path: str, *, preserve_trailing_slash: bool, is_pattern: bool = False) -> str:
     normalized = path.replace("\\", "/")
-    collapsed = _collapse_slashes(normalized)
+    merged = _merge_semicolon_path_suffixes(normalized)
+    collapsed = _collapse_slashes(merged)
     stripped = _strip_semicolon_params(collapsed)
+    if is_pattern and _PATH_GLOB_STAR in stripped:
+        return _resolve_dot_segments_for_pattern(stripped, preserve_trailing_slash=preserve_trailing_slash)
     return _resolve_dot_segments(stripped, preserve_trailing_slash=preserve_trailing_slash)
+
+
+def _reject_new_decoded_glob_metacharacters(original: str, decoded: str) -> None:
+    for char in _GLOB_METACHARACTERS:
+        if decoded.count(char) > original.count(char):
+            raise InvalidPathPattern("invalid path pattern")
+    if _ENCODED_STAR_RE.search(original):
+        raise InvalidPathPattern("invalid path pattern")
 
 
 def canonicalize_url_path(path: str) -> str:
@@ -236,7 +307,8 @@ def canonicalize_url_path(path: str) -> str:
     malformed_message = "malformed url path"
     if path == "":
         path = "/"
-    decoded = _percent_decode_bounded(path, malformed_message=malformed_message)
+    encoded_stripped = _strip_encoded_semicolon_params(_collapse_slashes(path.replace("\\", "/")))
+    decoded = _percent_decode_bounded(encoded_stripped, malformed_message=malformed_message)
     resolved = _prepare_path_segments(decoded, preserve_trailing_slash=True)
     return _ascii_fold_case(resolved)
 
@@ -244,17 +316,14 @@ def canonicalize_url_path(path: str) -> str:
 def canonicalize_path_pattern(pattern: str) -> str:
     """Canonicalize a path-rule pattern while preserving intentional fnmatch metacharacters."""
     invalid_message = "invalid path pattern"
-    original_globs = _glob_metacharacters_in(pattern)
-    decoded = _percent_decode_bounded(pattern, malformed_message=invalid_message)
-    if _glob_metacharacters_in(decoded) - original_globs:
+    if _ENCODED_STAR_RE.search(pattern):
         raise InvalidPathPattern(invalid_message)
+    decoded = _percent_decode_bounded(pattern, malformed_message=invalid_message)
+    _reject_new_decoded_glob_metacharacters(pattern, decoded)
     if not decoded.startswith("/"):
         raise InvalidPathPattern(invalid_message)
     preserve_trailing = decoded.endswith("/") and not decoded.endswith("/*")
-    prepared = decoded.replace("\\", "/")
-    collapsed = _collapse_slashes(prepared)
-    stripped = _strip_semicolon_params(collapsed)
-    resolved = _resolve_dot_segments(stripped, preserve_trailing_slash=preserve_trailing)
+    resolved = _prepare_path_segments(decoded, preserve_trailing_slash=preserve_trailing, is_pattern=True)
     return _ascii_fold_case(resolved)
 
 

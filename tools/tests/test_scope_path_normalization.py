@@ -121,6 +121,19 @@ class CanonicalizerUnitTests(unittest.TestCase):
     def test_canonicalize_path_pattern_rejects_decoded_glob_injection(self):
         with self.assertRaises(ValueError):
             self.mod.canonicalize_path_pattern("/foo/%2a")
+        with self.assertRaises(ValueError):
+            self.mod.canonicalize_path_pattern("/public/%2a*")
+
+    def test_canonicalize_url_path_semicolon_matrix_hardening(self):
+        self.assertEqual(self.mod.canonicalize_url_path("/admin;foo%2fbar"), "/admin")
+        self.assertEqual(self.mod.canonicalize_url_path("/public/a/;/.."), "/public")
+        self.assertEqual(self.mod.canonicalize_url_path("/..;%2fadmin"), "/admin")
+
+    def test_canonicalize_path_pattern_preserves_glob_with_dotdot(self):
+        self.assertEqual(
+            self.mod.canonicalize_path_pattern("/api/*/../admin"),
+            "/api/*/../admin",
+        )
 
     def test_canonicalize_path_pattern_resolves_dots_and_slashes(self):
         self.assertEqual(

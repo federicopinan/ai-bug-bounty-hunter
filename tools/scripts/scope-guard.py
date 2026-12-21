@@ -8,6 +8,7 @@ import fnmatch
 import json
 import posixpath
 import re
+import string
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,9 @@ ALLOWED_ACTIONS = {"recon", "scan", "fuzz", "exploit", "validate", "report"}
 MAX_PERCENT_DECODE_ROUNDS = 5
 _HEX_PAIR_RE = re.compile(r"^[0-9A-Fa-f]{2}$")
 _GLOB_METACHARACTERS = frozenset("*?[]")
+_PATH_GLOB_STAR = "*"
 _C0_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_ASCII_CASE_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 def repo_root() -> Path:
@@ -162,6 +165,39 @@ def _percent_decode_bounded(text: str, *, malformed_message: str) -> str:
     return _reject_c0_controls(current, message=malformed_message)
 
 
+def _ascii_fold_case(text: str) -> str:
+    return text.translate(_ASCII_CASE_FOLD)
+
+
+def _strip_semicolon_params(path: str) -> str:
+    """Remove ;matrix parameters from every segment (after decode and slash collapse)."""
+    if not path or path == "/":
+        return "/"
+    preserve_trailing_slash = path.endswith("/") and path != "/"
+    parts = path.split("/")
+    cleaned: list[str] = []
+    for index, segment in enumerate(parts):
+        if index == 0 and segment == "":
+            cleaned.append("")
+            continue
+        base = segment.split(";", 1)[0]
+        if base == "" and ";" in segment:
+            if cleaned and cleaned[-1] != "":
+                preserve_trailing_slash = True
+            continue
+        if base:
+            cleaned.append(base)
+    if not cleaned or cleaned == [""]:
+        body = "/"
+    elif cleaned[0] == "":
+        body = "/" + "/".join(cleaned[1:]) if len(cleaned) > 1 else "/"
+    else:
+        body = "/" + "/".join(cleaned)
+    if preserve_trailing_slash and not body.endswith("/"):
+        body += "/"
+    return body
+
+
 def _collapse_slashes(path: str) -> str:
     if path == "/":
         return "/"
@@ -188,15 +224,21 @@ def _resolve_dot_segments(path: str, *, preserve_trailing_slash: bool) -> str:
     return normalized
 
 
+def _prepare_path_segments(path: str, *, preserve_trailing_slash: bool) -> str:
+    normalized = path.replace("\\", "/")
+    collapsed = _collapse_slashes(normalized)
+    stripped = _strip_semicolon_params(collapsed)
+    return _resolve_dot_segments(stripped, preserve_trailing_slash=preserve_trailing_slash)
+
+
 def canonicalize_url_path(path: str) -> str:
     """Return a canonical URL path for scope matching; raise ValueError when ambiguous."""
     malformed_message = "malformed url path"
     if path == "":
         path = "/"
     decoded = _percent_decode_bounded(path, malformed_message=malformed_message)
-    decoded = decoded.replace("\\", "/")
-    resolved = _resolve_dot_segments(decoded, preserve_trailing_slash=True)
-    return resolved.lower()
+    resolved = _prepare_path_segments(decoded, preserve_trailing_slash=True)
+    return _ascii_fold_case(resolved)
 
 
 def canonicalize_path_pattern(pattern: str) -> str:
@@ -206,16 +248,29 @@ def canonicalize_path_pattern(pattern: str) -> str:
     decoded = _percent_decode_bounded(pattern, malformed_message=invalid_message)
     if _glob_metacharacters_in(decoded) - original_globs:
         raise InvalidPathPattern(invalid_message)
-    decoded = decoded.replace("\\", "/")
     if not decoded.startswith("/"):
         raise InvalidPathPattern(invalid_message)
     preserve_trailing = decoded.endswith("/") and not decoded.endswith("/*")
-    resolved = _resolve_dot_segments(decoded, preserve_trailing_slash=preserve_trailing)
-    return resolved.lower()
+    prepared = decoded.replace("\\", "/")
+    collapsed = _collapse_slashes(prepared)
+    stripped = _strip_semicolon_params(collapsed)
+    resolved = _resolve_dot_segments(stripped, preserve_trailing_slash=preserve_trailing)
+    return _ascii_fold_case(resolved)
 
 
 def _pattern_has_glob_metacharacters(pattern: str) -> bool:
-    return bool(_glob_metacharacters_in(pattern))
+    return _PATH_GLOB_STAR in pattern
+
+
+def _star_only_path_glob_match(path: str, pattern: str) -> bool:
+    """Match path rules with `*` as the only glob metacharacter (`?` and `[]` are literal)."""
+    regex_parts: list[str] = []
+    for char in pattern:
+        if char == _PATH_GLOB_STAR:
+            regex_parts.append(".*")
+        else:
+            regex_parts.append(re.escape(char))
+    return re.fullmatch("".join(regex_parts), path) is not None
 
 
 def path_pattern_matches(
@@ -224,7 +279,7 @@ def path_pattern_matches(
     *,
     exact_trailing_slash_equivalence: bool,
 ) -> bool:
-    if fnmatch.fnmatchcase(canonical_path, canonical_pattern):
+    if _star_only_path_glob_match(canonical_path, canonical_pattern):
         return True
     if exact_trailing_slash_equivalence and not _pattern_has_glob_metacharacters(canonical_pattern):
         path_key = canonical_path.rstrip("/") or "/"

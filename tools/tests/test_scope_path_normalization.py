@@ -128,6 +128,41 @@ class CanonicalizerUnitTests(unittest.TestCase):
             "/admin/*",
         )
 
+    def test_canonicalize_url_path_strips_semicolon_params(self):
+        cases = [
+            ("/x/..;/admin", "/admin"),
+            ("/..;/admin", "/admin"),
+            ("/admin;a/b", "/admin/b"),
+            ("/admin;/x", "/admin/x"),
+            ("/admin%3bjsessionid=x", "/admin"),
+            ("/admin%3BJSESSIONID=x", "/admin"),
+            ("/;/admin", "/admin"),
+            ("/x/..%3b/admin", "/admin"),
+            ("/admin/;x", "/admin/"),
+            ("/admin/;foo", "/admin/"),
+            ("/public/..;/admin", "/admin"),
+            ("/public/x/..;/../admin", "/admin"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(self.mod.canonicalize_url_path(raw), expected)
+
+    def test_canonicalize_path_pattern_strips_semicolon_params(self):
+        self.assertEqual(self.mod.canonicalize_path_pattern("/admin;foo/*"), "/admin/*")
+
+    def test_ascii_case_folding_does_not_fold_unicode_kelvin_sign(self):
+        kelvin_admin = "/\u212a/admin"  # U+212A (K) must not become /k/admin
+        self.assertEqual(self.mod.canonicalize_url_path(kelvin_admin), kelvin_admin)
+        self.assertEqual(self.mod.canonicalize_url_path("/ADMIN"), "/admin")
+
+    def test_path_pattern_star_only_glob_treats_question_and_brackets_as_literal(self):
+        mod = self.mod
+        self.assertTrue(mod.path_pattern_matches("/admin/?", "/admin/?", exact_trailing_slash_equivalence=False))
+        self.assertFalse(mod.path_pattern_matches("/admin/x", "/admin/?", exact_trailing_slash_equivalence=False))
+        self.assertTrue(mod.path_pattern_matches("/admin/[xy]", "/admin/[xy]", exact_trailing_slash_equivalence=False))
+        self.assertFalse(mod.path_pattern_matches("/admin/a", "/admin/[xy]", exact_trailing_slash_equivalence=False))
+        self.assertTrue(mod.path_pattern_matches("/public/item", "/public/*", exact_trailing_slash_equivalence=False))
+
 
 class ScopePathNormalizationCliTests(unittest.TestCase):
     def setUp(self):
@@ -339,6 +374,39 @@ class ScopePathNormalizationCliTests(unittest.TestCase):
 
     def test_semicolon_params_last_segment_still_denied(self):
         self.assert_denied_out_of_scope("https://api.example.test/admin;jsessionid=x")
+
+    def test_semicolon_matrix_parameter_bypass_denied(self):
+        cases = [
+            "https://api.example.test/x/..;/admin",
+            "https://api.example.test/..;/admin",
+            "https://api.example.test/admin;a/b",
+            "https://api.example.test/admin;/x",
+            "https://api.example.test/admin%3bjsessionid=x",
+            "https://api.example.test/;/admin",
+            "https://api.example.test/x/..%3b/admin",
+            "https://api.example.test/admin/;foo",
+        ]
+        for url in cases:
+            with self.subTest(url=url):
+                self.assert_denied_out_of_scope(url)
+
+    def test_semicolon_bypass_denied_against_public_allowlist(self):
+        config = {
+            "inScope": [{"type": "path", "pattern": "/public/*", "actions": ["scan"]}],
+            "outOfScope": [
+                {"type": "path", "pattern": "/admin", "actions": ["scan"]},
+                {"type": "host", "pattern": "*.example.test", "actions": ["scan"]},
+            ],
+        }
+        for url in (
+            "https://api.example.test/public/..;/admin",
+            "https://api.example.test/public/x/..;/../admin",
+        ):
+            with self.subTest(url=url):
+                result, body = self.run_guard(config, url=url)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(body["allowed"])
+                self.assertEqual(body["reason"], "matched out-of-scope rule")
 
     def test_action_scoped_exclusion_allows_recon_on_case_bypass(self):
         result, body = self.run_guard(

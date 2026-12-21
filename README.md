@@ -390,7 +390,10 @@ full upstream collections (SecLists, OneListForAll, fuzz4bounty).
 - `tools/scripts/scope-guard.sh` validates `--host` or `--url` plus an action
   against `programs/<target>/scope.json`; denied or unvalidated scope exits
   nonzero and emits a JSON decision. Candidate hosts/URLs must be concrete
-  values (no `*`, `?`, `[`, or `]`). `outOfScope` rules are deny-first: a
+  values (no `*`, `?`, `[`, or `]`). `type: "path"` rules match a canonicalized
+  URL path (case folding, slash collapse, percent-decoding with a bounded
+  decode limit, and `.` / `..` resolution); malformed path encoding denies
+  closed with `malformed url path`. `outOfScope` rules are deny-first: a
   matching rule without `actions` blocks every action and cannot be overridden
   by a later broad `inScope` rule.
 - Malformed `outOfScope` entries deny the policy instead of silently ignoring an

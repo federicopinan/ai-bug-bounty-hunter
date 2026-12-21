@@ -142,6 +142,9 @@ class CanonicalizerUnitTests(unittest.TestCase):
             ("/admin/;foo", "/admin/"),
             ("/public/..;/admin", "/admin"),
             ("/public/x/..;/../admin", "/admin"),
+            ("/%2e%2e;%2fadmin", "/admin"),
+            ("/foo/%2e%2e;%2fadmin", "/admin"),
+            ("/..;%2fadmin", "/admin"),
         ]
         for raw, expected in cases:
             with self.subTest(raw=raw):
@@ -385,6 +388,10 @@ class ScopePathNormalizationCliTests(unittest.TestCase):
             "https://api.example.test/;/admin",
             "https://api.example.test/x/..%3b/admin",
             "https://api.example.test/admin/;foo",
+            # urlparse drops trailing ;params from .path; urlsplit + canonicalizer must deny these.
+            "https://api.example.test/%2e%2e;%2fadmin",
+            "https://api.example.test/foo/%2e%2e;%2fadmin",
+            "https://api.example.test/..;%2fadmin",
         ]
         for url in cases:
             with self.subTest(url=url):

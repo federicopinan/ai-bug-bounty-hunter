@@ -12,7 +12,7 @@ import string
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote_to_bytes, urlparse
+from urllib.parse import unquote_to_bytes, urlparse, urlsplit
 
 TARGET_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 ALLOWED_ACTIONS = {"recon", "scan", "fuzz", "exploit", "validate", "report"}
@@ -385,7 +385,8 @@ def evaluate(target: str, action: str, url: str | None, host: str) -> dict[str, 
     canonical_path: str | None = None
     if url:
         try:
-            canonical_path = canonicalize_url_path(urlparse(url).path or "/")
+            # Use urlsplit.path so a trailing `;param` is not split off urlparse-style.
+            canonical_path = canonicalize_url_path(urlsplit(url).path or "/")
         except ValueError:
             return decision(target=target, action=action, host=host, url=url, reason="malformed url path")
 
